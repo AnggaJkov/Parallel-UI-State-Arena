@@ -12,6 +12,7 @@ import {
   createBranch,
   deleteBranch,
   getBranch,
+  getBranchRules,
   listBranches,
   restoreSnapshot,
   replaceBranchState,
@@ -50,16 +51,20 @@ function branchOptions(selected) {
 }
 
 function renderBranches(arena) {
-  return Object.values(arena.branches)
+  return listBranches()
     .map((branch) => {
-      const isActive = branch.name === arena.currentBranch;
+      const isActive = branch.isActive;
+      const warnings = branch.health?.warnings?.length
+        ? `<p class="branch-warning">${escapeHtml(branch.health.warnings.join(" | "))}</p>`
+        : "";
 
       return `
         <article class="branch-card ${isActive ? "is-active" : ""}">
           <div>
             <strong>${escapeHtml(branch.name)}</strong>
-            <p>Parent: ${escapeHtml(branch.parentBranch ?? "origin")}</p>
-            <p>${branch.history.length} snapshots</p>
+            <p>Base: ${escapeHtml(branch.base ?? "origin")}</p>
+            <p>${branch.commitsCount} branch commits</p>
+            ${warnings}
           </div>
           <div class="branch-card__actions">
             <button data-action="switch-branch" data-branch="${escapeHtml(branch.name)}">
@@ -218,6 +223,7 @@ function renderConflicts(preview) {
 function render(root) {
   const arena = getState();
   const currentBranch = arena.branches[arena.currentBranch];
+  const rules = getBranchRules();
   const mergeSource =
     arena.mergePreview?.sourceName ??
     Object.keys(arena.branches).find((name) => name !== arena.currentBranch) ??
@@ -264,6 +270,10 @@ function render(root) {
             <h2>Branches</h2>
             <button data-action="reset-demo" class="ghost">Reset demo</button>
           </div>
+          <p class="rules-copy">
+            Allowed prefixes: ${escapeHtml(rules.allowedPrefixes.join(", "))}. Max ${rules.maxBranchCommits}
+            commits per branch. Divergence warning at ${rules.divergenceThreshold} commits. Main is merge-only.
+          </p>
           <div class="inline-form">
             <input id="branch-name" type="text" placeholder="feature/dark-mode" />
             <button data-action="create-branch">Create branch</button>
@@ -485,7 +495,7 @@ function safeRun(action) {
 
 function scenarioOne() {
   if (!getState().branches["feature/dark-mode"]) {
-    createBranch("feature/dark-mode");
+    createBranch("feature/dark-mode", "main");
   }
 
   switchBranch("feature/dark-mode");
@@ -507,33 +517,37 @@ function scenarioOne() {
 function scenarioTwo() {
   const arena = getState();
 
-  if (!arena.branches["branch/theme-dark"]) {
-    createBranch("branch/theme-dark");
+  if (!arena.branches["fix/theme-dark"]) {
+    createBranch("fix/theme-dark", "main");
   }
 
-  if (!arena.branches["branch/theme-light"]) {
-    createBranch("branch/theme-light");
+  if (!arena.branches["fix/theme-light"]) {
+    createBranch("fix/theme-light", "main");
   }
 
-  switchBranch("branch/theme-dark");
+  switchBranch("fix/theme-dark");
   updateCurrentBranch((draft) => {
     draft.theme.mode = "dark";
   }, "Theme changed to dark");
 
-  switchBranch("branch/theme-light");
+  switchBranch("fix/theme-light");
   updateCurrentBranch((draft) => {
     draft.theme.mode = "light";
     draft.theme.accent = "#f59e0b";
   }, "Theme changed to light");
 
-  setMergePreview(merge("branch/theme-light", "branch/theme-dark"));
-  switchBranch("branch/theme-dark");
+  setMergePreview(merge("fix/theme-light", "fix/theme-dark"));
+  switchBranch("fix/theme-dark");
   updateNotice("Conflict scenario ready. Resolve the theme conflict manually.");
 }
 
 function scenarioThree() {
   if (!getState().branches["feature/rebase-lab"]) {
-    createBranch("feature/rebase-lab");
+    createBranch("feature/rebase-lab", "main");
+  }
+
+  if (!getState().branches["hotfix/main-update"]) {
+    createBranch("hotfix/main-update", "main");
   }
 
   switchBranch("feature/rebase-lab");
@@ -542,14 +556,17 @@ function scenarioThree() {
     draft.widgets.inspector = true;
   }, "Feature branch diverged");
 
-  switchBranch("main");
+  switchBranch("hotfix/main-update");
   updateCurrentBranch((draft) => {
     draft.tasks.push({
       id: `task-${Date.now()}`,
       title: "Main branch hotfix",
       done: false,
     });
-  }, "Main branch updated");
+  }, "Prepared hotfix update");
+
+  setMergePreview(merge("hotfix/main-update", "main"));
+  finalizeMerge();
 
   rebase("feature/rebase-lab", "main");
   switchBranch("feature/rebase-lab");
@@ -559,18 +576,18 @@ function scenarioThree() {
 function scenarioFour() {
   const before = getBranch("main").history.at(-1)?.id;
 
-  if (!getState().branches["bug/bad-merge"]) {
-    createBranch("bug/bad-merge");
+  if (!getState().branches["fix/bad-merge"]) {
+    createBranch("fix/bad-merge", "main");
   }
 
-  switchBranch("bug/bad-merge");
+  switchBranch("fix/bad-merge");
   updateCurrentBranch((draft) => {
     draft.layout = "stack";
     draft.widgets.navbar = false;
     draft.widgets.sidebar = false;
   }, "Introduced risky merge changes");
 
-  const preview = merge("bug/bad-merge", "main");
+  const preview = merge("fix/bad-merge", "main");
   setMergePreview(preview);
   finalizeMerge();
 
@@ -581,11 +598,11 @@ function scenarioFour() {
 
 function scenarioFive() {
   if (!getState().branches["feature/navbar"]) {
-    createBranch("feature/navbar");
+    createBranch("feature/navbar", "main");
   }
 
   if (!getState().branches["feature/sidebar"]) {
-    createBranch("feature/sidebar");
+    createBranch("feature/sidebar", "main");
   }
 
   switchBranch("feature/navbar");
@@ -640,7 +657,7 @@ function handleClick(event, root) {
   safeRun(() => {
     if (action === "create-branch") {
       const input = root.querySelector("#branch-name");
-      createBranch(input.value);
+      createBranch(input.value, getState().currentBranch);
       input.value = "";
       return;
     }
