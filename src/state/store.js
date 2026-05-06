@@ -1,4 +1,6 @@
 const listeners = new Set();
+const MAX_BRANCH_COMMITS = 10;
+const DIVERGENCE_THRESHOLD = 5;
 
 let commitCounter = 0;
 
@@ -46,12 +48,40 @@ export function createBranchRecord(name, baseState, parentBranch = null) {
 
   return {
     name,
+    base: parentBranch,
     parentBranch,
     baseSnapshot: deepClone(snapshot),
     state: deepClone(snapshot),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     history: [createCommit(snapshot, `Initialized ${name}`, { kind: "branch" })],
+    commitCount: 0,
+    health: {
+      isBlocked: false,
+      warnings: [],
+      divergence: 0,
+    },
+  };
+}
+
+function getBranchHealth(branch) {
+  const commitCount = Math.max(0, branch.history.length - 1);
+  const divergence = branch.base ? commitCount : 0;
+  const warnings = [];
+
+  if (commitCount >= MAX_BRANCH_COMMITS) {
+    warnings.push("Branch too long-lived");
+  }
+
+  if (divergence >= DIVERGENCE_THRESHOLD) {
+    warnings.push("Rebase or merge required");
+  }
+
+  return {
+    commitCount,
+    isBlocked: branch.name !== "main" && commitCount >= MAX_BRANCH_COMMITS,
+    warnings,
+    divergence,
   };
 }
 
@@ -167,6 +197,10 @@ export function commitBranchState(name, nextState, label, metadata = {}) {
       ...branch.history,
       createCommit(snapshot, label, metadata),
     ];
+    const nextHealth = getBranchHealth({
+      ...branch,
+      history: nextHistory,
+    });
 
     return {
       ...current,
@@ -177,6 +211,8 @@ export function commitBranchState(name, nextState, label, metadata = {}) {
           state: snapshot,
           updatedAt: new Date().toISOString(),
           history: nextHistory,
+          commitCount: nextHealth.commitCount,
+          health: nextHealth,
         },
       },
     };
@@ -198,6 +234,17 @@ export function restoreBranchSnapshot(name, commitId) {
     }
 
     const restoredState = deepClone(snapshot.state);
+    const nextHistory = [
+      ...branch.history,
+      createCommit(restoredState, `Restored ${commitId}`, {
+        kind: "restore",
+        restoredFrom: commitId,
+      }),
+    ];
+    const nextHealth = getBranchHealth({
+      ...branch,
+      history: nextHistory,
+    });
 
     return {
       ...current,
@@ -207,13 +254,9 @@ export function restoreBranchSnapshot(name, commitId) {
           ...branch,
           state: restoredState,
           updatedAt: new Date().toISOString(),
-          history: [
-            ...branch.history,
-            createCommit(restoredState, `Restored ${commitId}`, {
-              kind: "restore",
-              restoredFrom: commitId,
-            }),
-          ],
+          history: nextHistory,
+          commitCount: nextHealth.commitCount,
+          health: nextHealth,
         },
       },
       currentBranch: name,
@@ -277,3 +320,5 @@ export function resetStore() {
   state = createInitialStoreState();
   notify();
 }
+
+export { DIVERGENCE_THRESHOLD, MAX_BRANCH_COMMITS };
