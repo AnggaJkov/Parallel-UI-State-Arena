@@ -1,0 +1,3 @@
+[2026-05-07T06:45:01.886Z] Starting. dryRun=true confirm=false pattern=*.txt recursive=true
+[2026-05-07T06:45:02.131Z] No instruction files found matching '*.txt'. Nothing to do.
+[2026-05-07T06:45:02.260Z] Exiting successfully.
